@@ -3,6 +3,7 @@ import { createAuthStore } from "./auth-store.js";
 import { createCaptchaCooldown } from "./captcha-cooldown.js";
 import { getApiBaseUrl, saveApiBaseUrl } from "./config.js";
 import { ConnectionStatus } from "./connection-state.js";
+import { createFriendGroupLab } from "./friend-group-lab.js";
 import { WebSocketClient } from "./websocket-client.js";
 
 const byId = id => document.getElementById(id);
@@ -16,7 +17,8 @@ let captchaRequestInFlight = false;
 const views = {
   auth: byId("auth-view"),
   profile: byId("profile-view"),
-  chat: byId("chat-view")
+  chat: byId("chat-view"),
+  friendGroup: byId("friend-group-view")
 };
 
 function showView(name) {
@@ -54,6 +56,8 @@ const websocketClient = new WebSocketClient({
   apiClient,
   onChange: renderConnection
 });
+
+const friendGroupLab = createFriendGroupLab({ apiClient, showMessage });
 
 function setAuthTab(tab) {
   const login = tab === "login";
@@ -339,14 +343,22 @@ byId("enter-chat-button").addEventListener("click", async () => {
   await websocketClient.connect();
 });
 
+byId("enter-friend-group-button").addEventListener("click", async () => {
+  websocketClient.disconnect();
+  showView("friendGroup");
+  await Promise.all([friendGroupLab.refreshFriends(), friendGroupLab.refreshGroups()]);
+});
+
 byId("reconnect-button").addEventListener("click", () => websocketClient.connect());
 byId("disconnect-button").addEventListener("click", () => websocketClient.disconnect());
 byId("back-profile-button").addEventListener("click", () => {
   websocketClient.disconnect();
   showView("profile");
 });
+byId("back-profile-from-lab-button").addEventListener("click", () => showView("profile"));
 
 window.addEventListener("beforeunload", () => websocketClient.destroy());
 renderConnection(websocketClient.snapshot());
 renderCaptchaButton();
+friendGroupLab.bind();
 loadProfile();

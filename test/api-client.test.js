@@ -54,6 +54,27 @@ test("认证请求使用登录响应返回的动态令牌名", async () => {
   assert.equal(captured.headers.Authorization, undefined);
 });
 
+test("PUT和DELETE复用认证与HTTP方法，不为无请求体的DELETE添加JSON体", async () => {
+  const requests = [];
+  const client = new ApiClient({
+    getBaseUrl: () => "http://localhost:8080/api",
+    getAuth: () => ({ tokenName: "satoken", tokenValue: "secret", loginId: "7" }),
+    fetchImpl: async (url, options) => {
+      requests.push({ url, ...options });
+      return response({ code: 0, data: true, message: "ok" });
+    }
+  });
+
+  await client.put("/friends/8/block");
+  await client.delete("/friends/8/block");
+
+  assert.equal(requests[0].method, "PUT");
+  assert.equal(requests[0].headers.satoken, "secret");
+  assert.equal(requests[1].method, "DELETE");
+  assert.equal(requests[1].body, undefined);
+  assert.equal(requests[1].headers["Content-Type"], undefined);
+});
+
 test("业务失败保留业务码和消息", async () => {
   const client = new ApiClient({
     getBaseUrl: () => "http://localhost:8080/api",

@@ -34,6 +34,14 @@ export class ApiClient {
     return this.request(path, { ...options, method: "POST", body });
   }
 
+  put(path, body, options = {}) {
+    return this.request(path, { ...options, method: "PUT", body });
+  }
+
+  delete(path, options = {}) {
+    return this.request(path, { ...options, method: "DELETE" });
+  }
+
   async request(path, { method = "GET", body, auth = true } = {}) {
     const headers = { Accept: "application/json" };
     if (body !== undefined) {

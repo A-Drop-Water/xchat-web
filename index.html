@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="XChat WebSocket 连接管理验证客户端">
-  <title>XChat · 连接管理验证</title>
+  <meta name="description" content="XChat 本地 API 联调客户端">
+  <title>XChat · 本地 API 联调</title>
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -13,7 +13,7 @@
       <span class="brand-mark">X</span>
       <span>
         <strong>XChat</strong>
-        <small>连接管理验证</small>
+        <small>本地 API 联调</small>
       </span>
     </a>
     <span class="environment-pill">WEB · 本地联调</span>
@@ -147,6 +147,7 @@
             <li>REPLACED 后不会自动重连</li>
           </ul>
           <button id="enter-chat-button" class="button primary full" type="button">进入聊天室并建立连接</button>
+          <button id="enter-friend-group-button" class="button secondary full" type="button">测试好友与群组 API</button>
         </article>
       </div>
     </section>
@@ -203,6 +204,65 @@
             <span>最多保留 100 条</span>
           </div>
           <ol id="event-log" class="event-log" aria-live="polite"></ol>
+        </article>
+      </div>
+    </section>
+
+    <section id="friend-group-view" class="view" hidden>
+      <div class="page-heading">
+        <div>
+          <p class="eyebrow">Friend & group HTTP lab</p>
+          <h1>好友与群组 API 测试</h1>
+          <p>只覆盖关系和小群管理；不建立 WebSocket、不发送消息，也不展示会话。</p>
+        </div>
+        <button id="back-profile-from-lab-button" class="button ghost" type="button">返回个人主页</button>
+      </div>
+
+      <div class="lab-grid">
+        <article class="card lab-card">
+          <div class="card-heading"><div><p class="eyebrow">Find & apply</p><h2>搜索和申请好友</h2></div></div>
+          <form id="friend-search-form" class="inline-form">
+            <input name="userId" inputmode="numeric" required placeholder="目标用户 ID">
+            <button class="button secondary" type="submit">精确搜索</button>
+          </form>
+          <div id="friend-search-result" class="lab-list"><p class="empty-tip">请输入用户 ID 后搜索。</p></div>
+          <form id="friend-apply-form" class="form-stack compact-stack">
+            <label><span>申请目标用户 ID</span><input name="targetUserId" inputmode="numeric" required></label>
+            <label><span>申请附言（可选）</span><input name="requestMessage" maxlength="255" placeholder="最多 255 字"></label>
+            <button class="button primary" type="submit">发起/刷新申请</button>
+          </form>
+        </article>
+
+        <article class="card lab-card">
+          <div class="card-heading"><div><p class="eyebrow">Relationships</p><h2>好友与申请列表</h2></div><button id="refresh-friends-button" class="button small secondary" type="button">刷新</button></div>
+          <h3>我的好友</h3><div id="friend-list" class="lab-list"><p class="empty-tip">点击刷新加载。</p></div>
+          <h3>收到的申请</h3><div id="received-request-list" class="lab-list"><p class="empty-tip">点击刷新加载。</p></div>
+          <h3>发出的申请</h3><div id="sent-request-list" class="lab-list"><p class="empty-tip">点击刷新加载。</p></div>
+        </article>
+
+        <article class="card lab-card">
+          <div class="card-heading"><div><p class="eyebrow">Create & list</p><h2>创建和选择群组</h2></div><button id="refresh-groups-button" class="button small secondary" type="button">刷新</button></div>
+          <form id="create-group-form" class="form-stack compact-stack">
+            <label><span>群名称</span><input name="groupName" maxlength="64" required></label>
+            <label><span>人数上限（含群主）</span><input name="memberLimit" type="number" min="2" max="250" value="10" required></label>
+            <label><span>群头像 URL（可选）</span><input name="groupAvatar" type="url" maxlength="1024"></label>
+            <button class="button primary" type="submit">创建群组</button>
+          </form>
+          <h3>我的 Active 群组</h3><div id="group-list" class="lab-list"><p class="empty-tip">点击刷新加载。</p></div>
+        </article>
+
+        <article class="card lab-card">
+          <div class="card-heading"><div><p class="eyebrow">Members</p><h2>群详情、邀请和踢人</h2></div></div>
+          <form id="group-detail-form" class="inline-form">
+            <input id="group-room-id" name="roomId" inputmode="numeric" required placeholder="Room ID">
+            <button class="button secondary" type="submit">加载群详情</button>
+          </form>
+          <p id="group-detail-result" class="detail-result">请选择一个群组。</p>
+          <form id="group-invite-form" class="inline-form">
+            <input name="targetUserId" inputmode="numeric" required placeholder="邀请用户 ID">
+            <button class="button primary" type="submit">邀请入群</button>
+          </form>
+          <div id="group-member-list" class="lab-list"><p class="empty-tip">加载群详情后展示成员。</p></div>
         </article>
       </div>
     </section>
