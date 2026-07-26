@@ -1,8 +1,9 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import { api } from "./api";
 import { useAuthStore } from "./store";
-import type { Friend, FriendRequest, Group, GroupDetail, GroupMember, Page, PublicUser } from "./types";
+import type { Friend, FriendRequest, Group, GroupDetail, GroupMember, InboxMessage, MessageSyncResult, Page, PublicUser } from "./types";
+import { ChatWebSocketClient, type WebSocketStatus } from "./websocket-client";
 
 const query = (path: string) => `${path}?current=1&pageSize=20`;
 const label = (user?: PublicUser) => `${user?.userName || "未命名用户"} · ID ${user?.id ?? "-"}`;
@@ -40,10 +41,78 @@ function GroupPanel({ notify }: { notify: (message: string) => void }) {
   return <section className="feature-grid"><article className="panel"><header><div><p className="eyebrow">Create & list</p><h2>创建和选择群组</h2></div><button className="secondary small" onClick={() => void refresh()}>刷新</button></header><form onSubmit={create}><label>群名称<input value={name} onChange={(e) => setName(e.target.value)} maxLength={64} required /></label><label>人数上限（含群主）<input type="number" min="2" max="250" value={limit} onChange={(e) => setLimit(e.target.value)} required /></label><button>创建群组</button></form><List title="我的 Active 群组" empty="暂无群组。" items={groups} render={(group) => <Row title={`${group.groupName} · Room ${group.roomId}`} detail={`${group.myRole} · ${group.memberLimit} 人上限`} actions={<button className="secondary small" onClick={() => void load(group.roomId)}>查看并操作</button>} />} /></article><article className="panel"><p className="eyebrow">Members</p><h2>群详情、邀请和踢人</h2><form className="inline" onSubmit={(e) => { e.preventDefault(); void load(); }}><input placeholder="Room ID" value={roomId} onChange={(e) => setRoomId(e.target.value)} required /><button className="secondary">加载</button></form>{detail && <div className="result">{detail.groupName} · 群主 {detail.ownerUserId} · 当前 {detail.activeMemberCount}/{detail.memberLimit}</div>}<form className="inline" onSubmit={invite}><input placeholder="邀请用户 ID" value={target} onChange={(e) => setTarget(e.target.value)} required /><button>邀请入群</button></form><List title="Active 成员" empty="加载群详情后展示成员。" items={members} render={(member) => <Row title={label(member.user)} detail={`${member.role} · ${member.status}`} actions={<button className="danger small" onClick={() => void kick(member.user.id)}>踢出</button>} />} /></article></section>;
 }
 
+/** 私聊消息的可靠写入走 HTTP，WebSocket 只负责接收提交后的在线推送与连接保活。 */
+function PrivateChatPanel({ notify }: { notify: (message: string) => void }) {
+  const loginId = useAuthStore((state) => state.login?.loginId || "anonymous");
+  const [targetUserId, setTargetUserId] = useState(""); const [content, setContent] = useState("");
+  const [messages, setMessages] = useState<InboxMessage[]>([]); const [sequence, setSequence] = useState("0");
+  const [status, setStatus] = useState<WebSocketStatus>("DISCONNECTED"); const [connectionId, setConnectionId] = useState(""); const [detail, setDetail] = useState("");
+  const cursor = useRef("0"); const client = useRef<ChatWebSocketClient | null>(null);
+  const storageKey = `xchat.inbox.${loginId}`;
+
+  const persist = (nextMessages: InboxMessage[], nextSequence: string) => {
+    localStorage.setItem(storageKey, JSON.stringify({ messages: nextMessages.slice(-200), sequence: nextSequence }));
+  };
+  const append = (message: InboxMessage) => {
+    if (BigInt(message.sequence) <= BigInt(cursor.current)) return;
+    cursor.current = message.sequence;
+    setSequence(message.sequence);
+    setMessages((current) => {
+      const next = [...current.filter((item) => item.sequence !== message.sequence), message].slice(-200);
+      persist(next, message.sequence);
+      return next;
+    });
+  };
+  const sync = async () => {
+    try {
+      let hasMore = true;
+      while (hasMore) {
+        const page = await api<MessageSyncResult>(`/messages/sync?afterSequence=${encodeURIComponent(cursor.current)}&limit=100`);
+        page.records.forEach(append);
+        hasMore = page.hasMore;
+      }
+    } catch (error) { notify(`消息同步失败：${(error as Error).message}`); }
+  };
+
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || "null") as { messages?: InboxMessage[]; sequence?: string } | null;
+      if (saved?.messages && saved.sequence) { setMessages(saved.messages); setSequence(saved.sequence); cursor.current = saved.sequence; }
+    } catch { localStorage.removeItem(storageKey); }
+    const websocket = new ChatWebSocketClient({
+      onStatus: (next, message) => { setStatus(next); setDetail(message || ""); if (next === "CONNECTED") void sync(); },
+      onConnectionId: setConnectionId,
+      onMessage: (message) => {
+        if (BigInt(message.sequence) > BigInt(cursor.current) + 1n) void sync();
+        else append(message);
+      }
+    });
+    client.current = websocket;
+    void websocket.connect().catch((error: Error) => { setStatus("FAILED"); setDetail(error.message); });
+    return () => websocket.disconnect();
+  // 登录用户切换时重新加载本地游标并建立新的 WEB 连接。
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loginId]);
+
+  const reconnect = async () => { try { await client.current?.connect(); } catch (error) { setStatus("FAILED"); setDetail((error as Error).message); } };
+  const send = async (event: FormEvent) => {
+    event.preventDefault();
+    const text = content.trim();
+    if (!text) return;
+    try {
+      const message = await api<InboxMessage>("/messages/private", "POST", {
+        targetUserId: Number(targetUserId), clientMessageId: crypto.randomUUID(), type: "TEXT", content: text
+      });
+      append(message); setContent("");
+    } catch (error) { notify(`发送失败：${(error as Error).message}`); }
+  };
+  return <section className="chat-grid"><article className="panel"><header><div><p className="eyebrow">Private text</p><h2>点对点文本消息</h2></div></header><p className="connection-state">连接：{status}{connectionId ? ` · ${connectionId}` : ""}</p><p className="hint">服务端每 30 秒发送协议 Ping，浏览器自动回复 Pong；页面不发送伪造的文本心跳包。</p>{detail && <Notice text={detail} />}<div className="actions"><button className="secondary small" onClick={() => void reconnect()} disabled={status === "REQUESTING" || status === "CONNECTING"}>重新连接</button><button className="secondary small" onClick={() => client.current?.disconnect()}>断开</button><button className="secondary small" onClick={() => void sync()}>同步消息</button></div><form onSubmit={send}><label>好友用户 ID<input type="number" min="1" value={targetUserId} onChange={(event) => setTargetUserId(event.target.value)} required /></label><label>文本内容（最多 2000 字）<input value={content} onChange={(event) => setContent(event.target.value)} maxLength={2000} required /></label><button>发送文本</button></form></article><article className="panel"><header><div><p className="eyebrow">Inbox sequence</p><h2>在线消息与补拉</h2></div><span className="sequence">游标 {sequence}</span></header><div className="message-list">{messages.length ? messages.map((message) => <div className={message.mine ? "message mine" : "message"} key={message.sequence}><strong>{message.mine ? "我" : `用户 ${message.senderUserId}`}</strong><span>{message.content}</span><small>#{message.sequence} · {new Date(message.createTime).toLocaleString()}</small></div>) : <p className="empty">暂无已同步消息。</p>}</div></article></section>;
+}
+
 function List<T>({ title, items, empty, render }: { title: string; items: T[]; empty: string; render: (item: T) => JSX.Element }) { return <div className="list"><h3>{title}</h3>{items.length ? items.map((item, index) => <div key={index}>{render(item)}</div>) : <p className="empty">{empty}</p>}</div>; }
 function Row({ title, detail, actions }: { title: string; detail: string; actions?: JSX.Element }) { return <div className="row"><div><strong>{title}</strong><span>{detail}</span></div>{actions && <div className="actions">{actions}</div>}</div>; }
 
-function Dashboard() { const { user, signOut } = useAuthStore(); const navigate = useNavigate(); const [tab, setTab] = useState<"friends" | "groups">("friends"); const [notice, setNotice] = useState(""); return <main className="shell"><header className="topbar"><div><p className="eyebrow">XChat · Local API Lab</p><h1>你好，{user?.userName || user?.userAccount || "用户"}</h1></div><button className="secondary" onClick={() => { signOut(); navigate("/login"); }}>退出当前页面登录</button></header><nav><button className={tab === "friends" ? "active" : "secondary"} onClick={() => setTab("friends")}>好友管理</button><button className={tab === "groups" ? "active" : "secondary"} onClick={() => setTab("groups")}>群组管理</button></nav><Notice text={notice} />{tab === "friends" ? <FriendPanel notify={setNotice} /> : <GroupPanel notify={setNotice} />}</main>; }
+function Dashboard() { const { user, signOut } = useAuthStore(); const navigate = useNavigate(); const [tab, setTab] = useState<"friends" | "groups" | "chat">("friends"); const [notice, setNotice] = useState(""); return <main className="shell"><header className="topbar"><div><p className="eyebrow">XChat · Local API Lab</p><h1>你好，{user?.userName || user?.userAccount || "用户"}</h1></div><button className="secondary" onClick={() => { signOut(); navigate("/login"); }}>退出当前页面登录</button></header><nav><button className={tab === "friends" ? "active" : "secondary"} onClick={() => setTab("friends")}>好友管理</button><button className={tab === "groups" ? "active" : "secondary"} onClick={() => setTab("groups")}>群组管理</button><button className={tab === "chat" ? "active" : "secondary"} onClick={() => setTab("chat")}>私聊消息</button></nav><Notice text={notice} />{tab === "friends" ? <FriendPanel notify={setNotice} /> : tab === "groups" ? <GroupPanel notify={setNotice} /> : <PrivateChatPanel notify={setNotice} />}</main>; }
 
 function Guard({ children }: { children: JSX.Element }) { const login = useAuthStore((state) => state.login); return login ? children : <Navigate to="/login" replace />; }
 export default function App() { const restore = useAuthStore((state) => state.restore); const login = useAuthStore((state) => state.login); useEffect(() => { void restore(); }, [restore]); return <Routes><Route path="/login" element={login ? <Navigate to="/" replace /> : <LoginPage />} /><Route path="/" element={<Guard><Dashboard /></Guard>} /><Route path="*" element={<Navigate to="/" replace />} /></Routes>; }
