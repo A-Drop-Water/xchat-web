@@ -29,3 +29,27 @@ export async function api<T>(path: string, method = "GET", body?: unknown, useAu
   if (payload?.code === 40100) clearAuth();
   throw new ApiError(payload?.message || "请求失败。");
 }
+
+/** 文件直传对象存储，不携带后端登录凭证；请求头必须与预签名时完全一致。 */
+export function uploadObject(
+  uploadUrl: string,
+  method: string,
+  headers: Record<string, string>,
+  file: File,
+  onProgress: (percent: number) => void
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open(method, uploadUrl);
+    Object.entries(headers).forEach(([name, value]) => request.setRequestHeader(name, value));
+    request.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress(Math.round(event.loaded * 100 / event.total));
+    };
+    request.onerror = () => reject(new ApiError("文件上传失败，请检查 MinIO 和跨域配置。"));
+    request.onload = () => {
+      if (request.status >= 200 && request.status < 300) resolve();
+      else reject(new ApiError(`文件上传失败（HTTP ${request.status}）。`));
+    };
+    request.send(file);
+  });
+}
