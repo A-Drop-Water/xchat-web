@@ -131,7 +131,11 @@ input, textarea { font: inherit; color: inherit; }
   font-size: 13px;
 }
 .profile-back:hover { background: #e9edf1; color: var(--text); }
-.profile-avatar { display: grid; place-items: center; margin: 4px 0 16px; }
+.profile-avatar { display: grid; place-items: center; margin: 4px 0 8px; }
+.profile-avatar-actions { display: flex; align-items: center; justify-content: center; gap: 12px; margin-bottom: 12px; }
+.avatar-remove-btn { padding: 10px 4px; background: none; color: var(--text-2); font-size: 13px; }
+.avatar-remove-btn:hover { color: #d94f43; }
+.avatar-progress { margin: -4px 0 12px; text-align: center; font-size: 12px; color: var(--text-2); }
 .profile-card h1 { margin: 0 0 20px; text-align: center; font-size: 20px; }
 .profile-card textarea {
   width: 100%;
@@ -231,6 +235,17 @@ input, textarea { font: inherit; color: inherit; }
 .conv-name { overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .conv-time { flex: none; color: var(--text-2); font-size: 11px; }
 .conv-preview { overflow: hidden; margin: 3px 0 0; color: var(--text-2); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.conv-unread {
+  flex: none;
+  min-width: 18px;
+  padding: 2px 6px;
+  border-radius: 10px;
+  background: #f5222d;
+  color: #fff;
+  font-size: 11px;
+  line-height: 14px;
+  text-align: center;
+}
 
 .contact-main { display: grid; flex: 1; min-width: 0; gap: 2px; }
 .contact-name { overflow: hidden; font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
@@ -306,6 +321,8 @@ input, textarea { font: inherit; color: inherit; }
 
 .msg { display: flex; align-items: flex-start; gap: 10px; max-width: 78%; }
 .msg.mine { align-self: flex-end; flex-direction: row-reverse; }
+.msg.system { align-self: center; max-width: 88%; }
+.msg-system { margin: 0; padding: 4px 12px; color: var(--text-2); font-size: 12px; line-height: 1.6; text-align: center; background: var(--system-bubble, rgba(0, 0, 0, .04)); border-radius: 8px; }
 .msg-main { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
 .msg.mine .msg-main { align-items: flex-end; }
 .bubble {

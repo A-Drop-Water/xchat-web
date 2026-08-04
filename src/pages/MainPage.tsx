@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { useAuthStore } from "../store";
-import type { Friend, InboxMessage, MessageHistoryResult, MessageSyncResult, Page } from "../types";
+import type { Conversation, ConversationLastMessage, Friend, InboxMessage, MessageHistoryResult, MessageSyncResult, Page } from "../types";
 import { ChatWebSocketClient, type WebSocketStatus } from "../websocket-client";
 import ChatPanel from "./ChatPanel";
 import { Avatar, IconChat, IconContacts, IconLogout } from "../components/icons";
@@ -30,7 +30,25 @@ export default function MainPage() {
   const [hasOlderByUser, setHasOlderByUser] = useState<Record<number, boolean>>({});
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [deletedRoomIds, setDeletedRoomIds] = useState<Set<string>>(new Set());
   const storageKey = `xchat.inbox.v2.${loginId}`;
+  const deletedKey = `xchat.deleted-rooms.${loginId}`;
+
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(deletedKey) || "null") as string[] | null;
+      if (Array.isArray(saved)) setDeletedRoomIds(new Set(saved));
+    } catch {
+      localStorage.removeItem(deletedKey);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loginId]);
+
+  /** 本地删除集合持久化：删除会话不跨端同步，点进会话即恢复（QQ 行为）。 */
+  const persistDeleted = (next: Set<string>) => {
+    localStorage.setItem(deletedKey, JSON.stringify([...next]));
+  };
 
   useEffect(() => {
     selectedRef.current = selected;
@@ -88,6 +106,15 @@ export default function MainPage() {
     }
   };
 
+  /** 每次连接建立后全量拉取会话列表快照；连接断开期间产生的消息由服务端合并维护。 */
+  const fetchConversations = async () => {
+    try {
+      setConversations(await api<Conversation[]>("/conversations"));
+    } catch (error) {
+      notify(`会话列表加载失败：${(error as Error).message}`);
+    }
+  };
+
   useEffect(() => {
     void api<Page<Friend>>("/friends?current=1&pageSize=25")
       .then((page) => setFriends(page.records))
@@ -106,7 +133,10 @@ export default function MainPage() {
       onStatus: (next, message) => {
         setWsStatus(next);
         setWsDetail(message || "");
-        if (next === "CONNECTED") void sync();
+        if (next === "CONNECTED") {
+          void sync();
+          void fetchConversations();
+        }
       },
       onConnectionId: setConnectionId,
       onMessage: (message) => {
@@ -161,21 +191,42 @@ export default function MainPage() {
     }
   };
 
-  /** 会话列表暂由联系人动态生成：每个好友一个会话，按最后消息时间倒序。 */
-  const conversations = useMemo(() => {
-    return friends
-      .map((friend) => {
-        const roomId = roomIdByUser[friend.user.id];
-        const msgs = roomId
-          ? inbox.filter((message) => message.roomId === roomId)
-          : inbox.filter((message) => !message.mine && message.senderUserId === friend.user.id);
-        return { friend, last: msgs[msgs.length - 1] ?? null };
-      })
-      .sort((a, b) => {
-        const timeDiff = (b.last ? seqNum(b.last.sequence) : -1) - (a.last ? seqNum(a.last.sequence) : -1);
-        return timeDiff || a.friend.user.id - b.friend.user.id;
+  /** 会话列表 = 服务端快照 - 本地删除集合；删除后点进会话即恢复展示。 */
+  const visibleConversations = useMemo(
+    () => conversations.filter((item) => !deletedRoomIds.has(item.roomId)),
+    [conversations, deletedRoomIds]
+  );
+
+  /** 会话预览：撤回优先；系统消息按本人视角；群聊非本人消息加“昵称：”前缀；私聊不展示名字。 */
+  const previewText = (last: ConversationLastMessage | null | undefined): string => {
+    if (!last) return "暂无消息，打个招呼吧";
+    if (last.recalled) return "[撤回的消息]";
+    if (last.type === "SYSTEM") return last.mine ? last.ownPreview || last.preview : last.preview;
+    if (last.senderNickname && !last.mine) return `${last.senderNickname}：${last.preview}`;
+    return last.preview;
+  };
+
+  const openConversation = (conversation: Conversation) => {
+    // 点进会话即从本地删除集合恢复（QQ 行为），不跨端同步。
+    if (deletedRoomIds.has(conversation.roomId)) {
+      setDeletedRoomIds((prev) => {
+        const next = new Set(prev);
+        next.delete(conversation.roomId);
+        persistDeleted(next);
+        return next;
       });
-  }, [friends, inbox, roomIdByUser]);
+    }
+    const peer = conversation.peer;
+    if (!peer) {
+      notify("群聊功能后续版本提供");
+      return;
+    }
+    const friend: Friend = { user: peer, blockedByMe: false };
+    setSelected(friend);
+    setTab("messages");
+    setRoomIdByUser((prev) => (prev[peer.id] ? prev : { ...prev, [peer.id]: conversation.roomId }));
+    void loadHistoryFor(friend);
+  };
 
   const visibleMessages = useMemo(() => {
     if (!selected) return [];
@@ -212,20 +263,21 @@ export default function MainPage() {
       <aside className="list-panel">
         <header className="list-header">
           <h2>{tab === "messages" ? "消息" : "联系人"}</h2>
-          <span className="list-count">{tab === "messages" ? `${conversations.length} 个会话` : `${friends.length} 位好友`}</span>
+          <span className="list-count">{tab === "messages" ? `${visibleConversations.length} 个会话` : `${friends.length} 位好友`}</span>
         </header>
         <div className="list-body">
           {tab === "messages" ? (
-            conversations.length ? conversations.map(({ friend, last }) => (
-              <button type="button" key={friend.user.id} className={selected?.user.id === friend.user.id ? "conv-item active" : "conv-item"} onClick={() => selectFriend(friend)}>
-                <Avatar name={friend.user.userName || friend.user.userAccount || `用户 ${friend.user.id}`} id={friend.user.id} size={40} />
+            visibleConversations.length ? visibleConversations.map((conversation) => (
+              <button type="button" key={conversation.roomId} className={conversation.peer?.id === selected?.user.id ? "conv-item active" : "conv-item"} onClick={() => openConversation(conversation)}>
+                <Avatar name={conversation.title} id={conversation.peer?.id} size={40} src={conversation.avatar || undefined} />
                 <div className="conv-main">
                   <div className="conv-top">
-                    <span className="conv-name">{friend.user.userName || friend.user.userAccount || `用户 ${friend.user.id}`}</span>
-                    {last && <span className="conv-time">{formatListTime(last.createTime)}</span>}
+                    <span className="conv-name">{conversation.title}</span>
+                    {conversation.lastMessage && <span className="conv-time">{formatListTime(conversation.lastMessage.createTime)}</span>}
                   </div>
-                  <p className="conv-preview">{last ? `${last.mine ? "我：" : ""}${last.preview}` : "暂无消息，打个招呼吧"}</p>
+                  <p className="conv-preview">{previewText(conversation.lastMessage)}</p>
                 </div>
+                {conversation.unreadCount > 0 && <span className="conv-unread">{conversation.unreadCount > 99 ? "99+" : conversation.unreadCount}</span>}
               </button>
             )) : (
               <div className="empty-state">
@@ -270,7 +322,7 @@ export default function MainPage() {
           <div className="placeholder-box">
             <span className="placeholder-logo">X</span>
             <strong>{tab === "messages" ? "选择一个会话开始聊天" : "从联系人中选择一位开始聊天"}</strong>
-            <p>会话列表暂由联系人动态生成，后续接入后端会话接口</p>
+            <p>会话列表来自服务端快照，连接建立后自动拉取</p>
           </div>
         </section>
       )}

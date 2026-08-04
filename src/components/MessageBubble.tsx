@@ -1,4 +1,4 @@
-import type { FileMessageContent, InboxMessage, TextMessageContent, VideoMessageContent } from "../types";
+import type { FileMessageContent, InboxMessage, SystemMessageContent, TextMessageContent, VideoMessageContent } from "../types";
 import { formatBytes, formatTime } from "../utils";
 import { Avatar, IconFile } from "./icons";
 
@@ -10,8 +10,16 @@ interface MessageBubbleProps {
   avatarSrc?: string;
 }
 
-/** 聊天消息气泡：左侧头像 + 右侧内容；我的消息整体右对齐。 */
+/** 聊天消息气泡：左侧头像 + 右侧内容；我的消息整体右对齐。系统消息渲染为居中灰色提示。 */
 export default function MessageBubble({ message, avatarName, avatarId, avatarSrc }: MessageBubbleProps) {
+  if (message.type === "SYSTEM") {
+    const content = message.content as SystemMessageContent;
+    return (
+      <div className="msg system">
+        <p className="msg-system">{message.mine ? content.ownText : content.text}</p>
+      </div>
+    );
+  }
   const body = (() => {
     if (message.type === "TEXT") return <p className="msg-text">{(message.content as TextMessageContent).text}</p>;
     const content = message.content as FileMessageContent;
