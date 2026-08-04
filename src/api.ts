@@ -48,7 +48,7 @@ export function uploadObject(
     request.onerror = () => reject(new ApiError("文件上传失败，请检查 MinIO 和跨域配置。"));
     request.onload = () => {
       if (request.status >= 200 && request.status < 300) resolve();
-      else reject(new ApiError(`文件上传失败（HTTP ${request.status}）。`));
+      else reject(new ApiError(`文件上传失败（HTTP ${request.status} ${request.statusText || "未知状态"}）。请检查 MinIO 的 CORS、预签名地址和服务日志。`));
     };
     request.send(file);
   });

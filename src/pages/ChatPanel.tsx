@@ -37,19 +37,49 @@ const ACCEPT_BY_TYPE: Partial<Record<MessageType, string>> = {
 
 type DayMarker = { day: string };
 
+/**
+ * 尚未被后端确认的本地消息：点击发送后立即上屏，转圈等待上传与提交；
+ * 失败后保留内容，可通过“重新发送”按钮使用同一个 clientMessageId 重试。
+ */
+interface PendingMessage {
+  clientMessageId: string;
+  type: MessageType;
+  text?: string;
+  file?: File;
+  /** 本地预览地址（图片/视频），消息被确认或移除时释放。 */
+  url?: string;
+  progress: number;
+  createdAt: number;
+  status: "sending" | "failed";
+}
+
+function createPending(type: MessageType, text: string | undefined, file: File | undefined): PendingMessage {
+  return {
+    clientMessageId: crypto.randomUUID(),
+    type,
+    text,
+    file,
+    url: file && (type === "IMAGE" || type === "VIDEO") ? URL.createObjectURL(file) : undefined,
+    progress: 0,
+    createdAt: Date.now(),
+    status: "sending"
+  };
+}
+
 /** 私聊窗口：消息记录、加载更早、图片/视频/文件发送工具栏与输入框。 */
 export default function ChatPanel({ friend, messages, hasOlder, onLoadOlder, onAppend, onError, wsStatus, wsDetail, connectionId, onReconnect }: ChatPanelProps) {
   const user = useAuthStore((state) => state.user);
   const [text, setText] = useState("");
   const [messageType, setMessageType] = useState<MessageType>("TEXT");
   const [file, setFile] = useState<File | null>(null);
-  const [clientMessageId, setClientMessageId] = useState(() => crypto.randomUUID());
   const [preparedFile, setPreparedFile] = useState<{ identity: string; type: MessageType; content: Record<string, unknown> } | null>(null);
-  const [sending, setSending] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0);
+  const [pending, setPending] = useState<PendingMessage[]>([]);
+  const [submitting, setSubmitting] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const lastIdRef = useRef<string | null>(null);
+  const pendingRef = useRef<PendingMessage[]>(pending);
+  pendingRef.current = pending;
 
   const peerName = friend.user.userName || friend.user.userAccount || `用户 ${friend.user.id}`;
   const myName = user?.userName || user?.userAccount || "我";
@@ -59,35 +89,50 @@ export default function ChatPanel({ friend, messages, hasOlder, onLoadOlder, onA
   );
   useEffect(() => () => { if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl); }, [imagePreviewUrl]);
 
-  // 新消息到达（含首次进入会话）时滚动到底部；加载更早消息只会在头部插入，不会触发滚动。
+  // 新消息或待确认消息到达（含首次进入会话）时滚动到底部；加载更早消息只会在头部插入，不会触发滚动。
   useEffect(() => {
-    const last = messages[messages.length - 1];
-    const isNew = !!last && last.messageId !== lastIdRef.current;
-    lastIdRef.current = last?.messageId ?? null;
+    const lastReal = messages[messages.length - 1];
+    const lastPending = pending[pending.length - 1];
+    const lastId = lastPending ? `pending:${lastPending.clientMessageId}` : lastReal?.messageId ?? null;
+    const isNew = lastId !== null && lastId !== lastIdRef.current;
+    lastIdRef.current = lastId;
     if (isNew) listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
-  }, [messages]);
+  }, [messages, pending]);
+
+  // 收件箱出现同一 clientMessageId 的正式消息（提交回执或 WebSocket 推送）时，移除对应的待确认气泡。
+  useEffect(() => {
+    if (!pending.length) return;
+    const realIds = new Set(messages.map((message) => message.clientMessageId));
+    setPending((list) => list.filter((item) => {
+      if (realIds.has(item.clientMessageId)) {
+        if (item.url) URL.revokeObjectURL(item.url);
+        return false;
+      }
+      return true;
+    }));
+  }, [messages]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => () => {
+    pendingRef.current.forEach((item) => { if (item.url) URL.revokeObjectURL(item.url); });
+  }, []);
 
   const selectFile = (event: ChangeEvent<HTMLInputElement>) => {
     const selected = event.currentTarget.files?.item(0) ?? null;
     if (!selected) { setMessageType("TEXT"); return; }
     setFile(selected);
     setPreparedFile(null);
-    setClientMessageId(crypto.randomUUID());
-    setUploadProgress(0);
   };
 
   const clearFile = () => {
     if (fileInput.current) fileInput.current.value = "";
     setFile(null);
     setPreparedFile(null);
-    setClientMessageId(crypto.randomUUID());
-    setUploadProgress(0);
     setMessageType("TEXT");
   };
 
   /** 点击工具栏图标后直接弹出对应类型的文件选择框；取消选择则退回文本输入。 */
   const openPicker = (type: MessageType) => {
-    if (sending) return;
+    if (submitting) return;
     setMessageType(type);
     setFile(null);
     setPreparedFile(null);
@@ -99,61 +144,82 @@ export default function ChatPanel({ friend, messages, hasOlder, onLoadOlder, onA
     }
   };
 
-  const send = async (event: FormEvent) => {
-    event.preventDefault();
-    if (messageType === "TEXT" ? !text.trim() : !file) return;
-    setSending(true);
-    setUploadProgress(0);
+  /** 上传并提交一条待确认消息；失败时标记为 failed，保留内容等待重发。 */
+  const submitPending = async (item: PendingMessage) => {
+    setPending((list) => list.map((p) => (p.clientMessageId === item.clientMessageId ? { ...p, status: "sending", progress: 0 } : p)));
+    setSubmitting(true);
     try {
-      let content: Record<string, unknown> = { text: text.trim() };
-      if (messageType !== "TEXT" && file) {
+      let content: Record<string, unknown>;
+      if (item.type === "TEXT") {
+        content = { text: item.text };
+      } else {
+        if (!item.file) throw new Error("文件已失效，请重新选择。");
         // 相同文件重发时复用已准备的直传结果，避免重复上传。
-        const identity = `${file.name}:${file.size}:${file.lastModified}:${file.type}`;
-        if (preparedFile?.identity === identity && preparedFile.type === messageType) {
+        const identity = `${item.file.name}:${item.file.size}:${item.file.lastModified}:${item.file.type}`;
+        if (preparedFile?.identity === identity && preparedFile.type === item.type) {
           content = preparedFile.content;
         } else {
           const upload = await api<FileUploadUrl>("/files/upload-url", "POST", {
-            resourceType: messageType,
-            originalFileName: file.name,
-            contentType: file.type || "application/octet-stream",
-            fileSize: file.size
+            resourceType: item.type,
+            originalFileName: item.file.name,
+            contentType: item.file.type || "application/octet-stream",
+            fileSize: item.file.size
           });
-          await uploadObject(upload.uploadUrl, upload.method, upload.headers, file, setUploadProgress);
+          await uploadObject(upload.uploadUrl, upload.method, upload.headers, item.file, (percent) => {
+            setPending((list) => list.map((p) => (p.clientMessageId === item.clientMessageId ? { ...p, progress: percent } : p)));
+          });
           content = { uploadToken: upload.uploadToken };
-          if (messageType === "IMAGE") Object.assign(content, await readImageMetadata(file));
-          if (messageType === "VIDEO") Object.assign(content, await readVideoMetadata(file));
-          setPreparedFile({ identity, type: messageType, content });
+          if (item.type === "IMAGE") Object.assign(content, await readImageMetadata(item.file));
+          if (item.type === "VIDEO") Object.assign(content, await readVideoMetadata(item.file));
+          setPreparedFile({ identity, type: item.type, content });
         }
       }
       const message = await api<InboxMessage>("/messages/private", "POST", {
-        targetUserId: friend.user.id, clientMessageId, type: messageType, content
+        targetUserId: friend.user.id, clientMessageId: item.clientMessageId, type: item.type, content
       });
       onAppend(message);
-      setText("");
-      setFile(null);
-      setPreparedFile(null);
-      setClientMessageId(crypto.randomUUID());
-      setUploadProgress(0);
+      if (item.url) URL.revokeObjectURL(item.url);
+      setPending((list) => list.filter((p) => p.clientMessageId !== item.clientMessageId));
     } catch (error) {
       onError(`发送失败：${(error as Error).message}`);
+      setPending((list) => list.map((p) => (p.clientMessageId === item.clientMessageId ? { ...p, status: "failed" } : p)));
     } finally {
-      setSending(false);
+      setSubmitting(false);
     }
   };
 
+  const send = async (event: FormEvent) => {
+    event.preventDefault();
+    if (messageType === "TEXT" ? !text.trim() : !file) return;
+    // 先上屏待确认气泡，再异步上传与提交。
+    const item = createPending(messageType, messageType === "TEXT" ? text.trim() : undefined, messageType === "TEXT" ? undefined : file ?? undefined);
+    setPending((list) => [...list, item]);
+    setText("");
+    setFile(null);
+    setPreparedFile(null);
+    void submitPending(item);
+  };
+
   const items = useMemo(() => {
-    const result: (InboxMessage | DayMarker)[] = [];
+    const result: (InboxMessage | PendingMessage | DayMarker)[] = [];
     let lastDay = "";
-    for (const message of messages) {
-      const label = dayLabel(message.createTime);
+    const pushDay = (iso: string) => {
+      const label = dayLabel(iso);
       if (label !== lastDay) {
         result.push({ day: label });
         lastDay = label;
       }
+    };
+    for (const message of messages) {
+      pushDay(message.createTime);
       result.push(message);
     }
+    for (const item of pending) {
+      pushDay(new Date(item.createdAt).toISOString());
+      result.push(item);
+    }
     return result;
-  }, [messages]);
+  }, [messages, pending]);
 
   const connClass = wsStatus === "CONNECTED" ? "online" : wsStatus === "CONNECTING" || wsStatus === "REQUESTING" ? "busy" : "offline";
 
@@ -183,12 +249,14 @@ export default function ChatPanel({ friend, messages, hasOlder, onLoadOlder, onA
         {items.length ? items.map((item) => (
           "day" in item
             ? <div className="day-divider" key={item.day}>{item.day}</div>
-            : <MessageBubble
-                key={item.messageId}
-                message={item}
-                avatarName={item.mine ? myName : peerName}
-                avatarId={item.mine ? user?.id : friend.user.id}
-              />
+            : "status" in item
+              ? <PendingBubble key={item.clientMessageId} item={item} avatarName={myName} avatarId={user?.id} onResend={() => void submitPending(item)} />
+              : <MessageBubble
+                  key={item.messageId}
+                  message={item}
+                  avatarName={item.mine ? myName : peerName}
+                  avatarId={item.mine ? user?.id : friend.user.id}
+                />
         )) : <p className="chat-empty">暂无消息，打个招呼吧</p>}
       </div>
 
@@ -211,16 +279,15 @@ export default function ChatPanel({ friend, messages, hasOlder, onLoadOlder, onA
           <button type="button" className="tool-btn" title="发送文件" onClick={() => openPicker("FILE")}><IconFile /></button>
           <input ref={fileInput} type="file" style={{ display: "none" }} onChange={selectFile} />
           <span className="toolbar-spacer" />
-          {sending && messageType !== "TEXT" && <span className="upload-text">上传 {uploadProgress}%</span>}
-          <button type="submit" className="send-btn" disabled={sending || (messageType === "TEXT" ? !text.trim() : !file)}>
-            {sending ? "发送中…" : <><IconSend size={16} />发送</>}
+          <button type="submit" className="send-btn" disabled={submitting || (messageType === "TEXT" ? !text.trim() : !file)}>
+            {submitting ? "发送中…" : <><IconSend size={16} />发送</>}
           </button>
         </div>
         <div className="composer-row">
           {messageType === "TEXT" ? (
             <textarea
               value={text}
-              onChange={(event) => { setText(event.target.value); setClientMessageId(crypto.randomUUID()); }}
+              onChange={(event) => setText(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey) {
                   event.preventDefault();
@@ -235,9 +302,44 @@ export default function ChatPanel({ friend, messages, hasOlder, onLoadOlder, onA
             <p className="picker-hint">{file ? "已选择文件，点击“发送”即可" : "请选择要发送的图片、视频或文件"}</p>
           )}
         </div>
-        {sending && messageType !== "TEXT" && <div className="upload-progress"><i style={{ width: `${uploadProgress}%` }} /></div>}
       </form>
     </section>
+  );
+}
+
+/** 待确认消息气泡：转圈显示发送/上传进度，失败时提供重新发送按钮。 */
+function PendingBubble({ item, avatarName, avatarId, onResend }: { item: PendingMessage; avatarName: string; avatarId?: number; onResend: () => void }) {
+  const body = (() => {
+    if (item.type === "TEXT") return <p className="msg-text">{item.text}</p>;
+    if (item.type === "IMAGE") return item.url ? <img className="msg-image" src={item.url} alt={item.file?.name || "图片"} /> : null;
+    if (item.type === "VIDEO") return item.url ? <video className="msg-video" src={item.url} muted preload="metadata" /> : null;
+    return (
+      <span className="file-card">
+        <span className="file-card-icon"><IconFile /></span>
+        <span className="file-card-meta">
+          <strong>{item.file?.name || "文件"}</strong>
+          <span>{item.file ? formatBytes(item.file.size) : ""}</span>
+        </span>
+      </span>
+    );
+  })();
+  return (
+    <div className={item.status === "failed" ? "msg mine pending failed" : "msg mine pending"}>
+      <Avatar name={avatarName} id={avatarId} size={36} />
+      <div className="msg-main">
+        <div className="bubble">{body}</div>
+        <div className="msg-status">
+          {item.status === "sending" ? (
+            <span className="pending-status">
+              <span className="spinner" />
+              {item.type === "TEXT" ? "发送中…" : `上传 ${item.progress}%`}
+            </span>
+          ) : (
+            <button type="button" className="resend-btn" onClick={onResend}>重新发送</button>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }
 
