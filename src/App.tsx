@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import { api, uploadObject } from "./api";
 import { useAuthStore } from "./store";
@@ -52,8 +52,14 @@ function PrivateChatPanel({ notify }: { notify: (message: string) => void }) {
   const [roomId, setRoomId] = useState(""); const [historyCursor, setHistoryCursor] = useState<string | null>(null); const [hasOlder, setHasOlder] = useState(false);
   const [sending, setSending] = useState(false); const [uploadProgress, setUploadProgress] = useState(0);
   const [status, setStatus] = useState<WebSocketStatus>("DISCONNECTED"); const [connectionId, setConnectionId] = useState(""); const [detail, setDetail] = useState("");
-  const cursor = useRef("0"); const client = useRef<ChatWebSocketClient | null>(null);
+  const cursor = useRef("0"); const client = useRef<ChatWebSocketClient | null>(null); const fileInput = useRef<HTMLInputElement | null>(null);
   const storageKey = `xchat.inbox.v2.${loginId}`;
+  const imagePreviewUrl = useMemo(
+    () => messageType === "IMAGE" && file ? URL.createObjectURL(file) : null,
+    [file, messageType]
+  );
+
+  useEffect(() => () => { if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl); }, [imagePreviewUrl]);
 
   const persist = (nextMessages: InboxMessage[], nextSequence: string) => {
     localStorage.setItem(storageKey, JSON.stringify({ messages: nextMessages.slice(-200), sequence: nextSequence }));
@@ -123,6 +129,18 @@ function PrivateChatPanel({ notify }: { notify: (message: string) => void }) {
     setTargetUserId(String(friend.user.id)); setRoomId(""); setHistoryCursor(null); setHasOlder(false);
     setClientMessageId(crypto.randomUUID()); setPreparedFile(null); void loadHistoryFor(friend.user.id);
   };
+  /**
+   * 文件选择必须以 currentTarget 读取，避免 React 事件回收或标签嵌套导致选择值没有进入发送状态。
+   * 选择同一文件时浏览器可能不触发 change，清除操作会同步清空原生 input，以便再次选择。
+   */
+  const selectFile = (event: ChangeEvent<HTMLInputElement>) => {
+    const selectedFile = event.currentTarget.files?.item(0) ?? null;
+    setFile(selectedFile); setPreparedFile(null); setClientMessageId(crypto.randomUUID()); setUploadProgress(0);
+  };
+  const clearFile = () => {
+    if (fileInput.current) fileInput.current.value = "";
+    setFile(null); setPreparedFile(null); setClientMessageId(crypto.randomUUID()); setUploadProgress(0);
+  };
   const loadHistoryFor = async (friendUserId: number) => {
     try {
       const page = await api<MessageHistoryResult>(`/messages/private/history?targetUserId=${friendUserId}&pageSize=30`);
@@ -158,7 +176,7 @@ function PrivateChatPanel({ notify }: { notify: (message: string) => void }) {
     finally { setSending(false); }
   };
   const visibleMessages = roomId ? messages.filter((message) => message.roomId === roomId) : messages.filter((message) => !message.mine && String(message.senderUserId) === targetUserId);
-  return <section className="chat-grid"><article className="panel chat-sidebar"><header><div><p className="eyebrow">Private chat</p><h2>选择好友</h2></div></header><p className="connection-state">连接：{status}{connectionId ? ` · ${connectionId}` : ""}</p>{detail && <Notice text={detail} />}<div className="actions"><button className="secondary small" onClick={() => void reconnect()}>重连</button><button className="secondary small" onClick={() => void sync()}>补拉</button></div><div className="friend-picker">{friends.map((friend) => <button type="button" className={targetUserId === String(friend.user.id) ? "friend-option active" : "friend-option"} key={friend.user.id} onClick={() => selectFriend(friend)}><strong>{friend.user.userName || friend.user.userAccount || `用户 ${friend.user.id}`}</strong><small>ID {friend.user.id}</small></button>)}</div></article><article className="panel chat-room"><header><div><p className="eyebrow">Messages</p><h2>{targetUserId ? `与用户 ${targetUserId} 聊天` : "选择好友开始聊天"}</h2></div><span className="sequence">Inbox {sequence}</span></header>{hasOlder && <button className="secondary small load-older" onClick={() => void loadHistory(true)}>加载更早消息</button>}<div className="message-list">{visibleMessages.length ? visibleMessages.map((message) => <MessageBubble message={message} key={message.messageId} />) : <p className="empty">暂无消息。</p>}</div><form className="composer" onSubmit={send}><div className="type-tabs">{(["TEXT", "IMAGE", "VIDEO", "FILE"] as MessageType[]).map((type) => <button type="button" className={messageType === type ? "active small" : "secondary small"} key={type} onClick={() => { setMessageType(type); setFile(null); setPreparedFile(null); setClientMessageId(crypto.randomUUID()); }}>{({ TEXT: "文本", IMAGE: "图片", VIDEO: "视频", FILE: "文件" })[type]}</button>)}</div>{messageType === "TEXT" ? <textarea value={text} onChange={(event) => { setText(event.target.value); setClientMessageId(crypto.randomUUID()); }} maxLength={2000} placeholder="输入消息，最多 2000 字" required /> : <label className="file-picker">选择{messageType === "IMAGE" ? "图片" : messageType === "VIDEO" ? "视频" : "文件"}<input type="file" accept={messageType === "IMAGE" ? "image/jpeg,image/png,image/webp,image/gif" : messageType === "VIDEO" ? "video/mp4,video/webm" : undefined} onChange={(event) => { setFile(event.target.files?.[0] || null); setPreparedFile(null); setClientMessageId(crypto.randomUUID()); }} required /><span>{file?.name || "尚未选择"}</span></label>}{sending && messageType !== "TEXT" && <div className="upload-progress"><i style={{ width: `${uploadProgress}%` }} />上传 {uploadProgress}%</div>}<button disabled={!targetUserId || sending}>{sending ? "发送中…" : "发送"}</button></form></article></section>;
+  return <section className="chat-grid"><article className="panel chat-sidebar"><header><div><p className="eyebrow">Private chat</p><h2>选择好友</h2></div></header><p className="connection-state">连接：{status}{connectionId ? ` · ${connectionId}` : ""}</p>{detail && <Notice text={detail} />}<div className="actions"><button className="secondary small" onClick={() => void reconnect()}>重连</button><button className="secondary small" onClick={() => void sync()}>补拉</button></div><div className="friend-picker">{friends.map((friend) => <button type="button" className={targetUserId === String(friend.user.id) ? "friend-option active" : "friend-option"} key={friend.user.id} onClick={() => selectFriend(friend)}><strong>{friend.user.userName || friend.user.userAccount || `用户 ${friend.user.id}`}</strong><small>ID {friend.user.id}</small></button>)}</div></article><article className="panel chat-room"><header><div><p className="eyebrow">Messages</p><h2>{targetUserId ? `与用户 ${targetUserId} 聊天` : "选择好友开始聊天"}</h2></div><span className="sequence">Inbox {sequence}</span></header>{hasOlder && <button className="secondary small load-older" onClick={() => void loadHistory(true)}>加载更早消息</button>}<div className="message-list">{visibleMessages.length ? visibleMessages.map((message) => <MessageBubble message={message} key={message.messageId} />) : <p className="empty">暂无消息。</p>}</div><form className="composer" onSubmit={send}><div className="type-tabs">{(["TEXT", "IMAGE", "VIDEO", "FILE"] as MessageType[]).map((type) => <button type="button" className={messageType === type ? "active small" : "secondary small"} key={type} onClick={() => { clearFile(); setMessageType(type); }}>{({ TEXT: "文本", IMAGE: "图片", VIDEO: "视频", FILE: "文件" })[type]}</button>)}</div>{messageType === "TEXT" ? <textarea value={text} onChange={(event) => { setText(event.target.value); setClientMessageId(crypto.randomUUID()); }} maxLength={2000} placeholder="输入消息，最多 2000 字" required /> : <div className="file-picker"><label>选择{messageType === "IMAGE" ? "图片" : messageType === "VIDEO" ? "视频" : "文件"}<input ref={fileInput} type="file" accept={messageType === "IMAGE" ? "image/jpeg,image/png,image/webp,image/gif" : messageType === "VIDEO" ? "video/mp4,video/webm" : undefined} onChange={selectFile} required /></label>{file ? <div className="selected-file"><strong>已选择：{file.name}</strong><span>{formatBytes(file.size)} · {file.type || "未知类型"}</span><button type="button" className="secondary small" onClick={clearFile}>清除重选</button></div> : <span className="file-empty">尚未选择图片。</span>}{imagePreviewUrl && <img className="upload-preview" src={imagePreviewUrl} alt={`待发送图片：${file?.name || "图片"}`} />}</div>}{sending && messageType !== "TEXT" && <div className="upload-progress"><i style={{ width: `${uploadProgress}%` }} />上传 {uploadProgress}%</div>}<button disabled={!targetUserId || sending}>{sending ? "发送中…" : "发送"}</button></form></article></section>;
 }
 
 function MessageBubble({ message }: { message: InboxMessage }) {
