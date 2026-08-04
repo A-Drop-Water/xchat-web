@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { useAuthStore } from "./store";
 import LoginPage from "./pages/LoginPage";
 import MainPage from "./pages/MainPage";
+import ProfilePage from "./pages/ProfilePage";
 
 function Guard({ children }: { children: JSX.Element }) {
   const login = useAuthStore((state) => state.login);
@@ -17,6 +18,7 @@ export default function App() {
     <Routes>
       <Route path="/login" element={login ? <Navigate to="/" replace /> : <LoginPage />} />
       <Route path="/" element={<Guard><MainPage /></Guard>} />
+      <Route path="/profile" element={<Guard><ProfilePage /></Guard>} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

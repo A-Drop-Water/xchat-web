@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 interface IconProps {
   size?: number;
@@ -100,11 +100,22 @@ export function IconSend(props: IconProps) {
 
 const AVATAR_COLORS = ["#12b7f5", "#34c38f", "#f0a030", "#8f6fe8", "#e85c8f", "#2f9dfa", "#17b6a6", "#e08b4f"];
 
-/** 圆形文字头像：取用户名首字符，背景色按用户 ID 稳定分配。 */
-export function Avatar({ name, id, size = 40 }: { name: string; id?: number | string; size?: number }) {
+/**
+ * 圆形头像：传了 src 时优先展示图片，加载失败自动回退为文字头像；
+ * 无 src 时取用户名首字符，背景色按用户 ID 稳定分配。
+ */
+export function Avatar({ name, id, size = 40, src }: { name: string; id?: number | string; size?: number; src?: string }) {
+  const [broken, setBroken] = useState(false);
   const seed = typeof id === "number" ? id : [...name].reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
   const color = AVATAR_COLORS[Math.abs(seed) % AVATAR_COLORS.length];
   const letter = (name.trim().charAt(0) || "?").toUpperCase();
+  if (src && !broken) {
+    return (
+      <span className="avatar avatar-img" style={{ width: size, height: size, background: color }} title={name}>
+        <img src={src} alt={name} onError={() => setBroken(true)} />
+      </span>
+    );
+  }
   return (
     <span className="avatar" style={{ width: size, height: size, fontSize: Math.round(size * 0.42), background: color }} title={name}>
       {letter}

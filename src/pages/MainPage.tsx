@@ -199,10 +199,10 @@ export default function MainPage() {
           </button>
         </div>
         <div className="rail-group">
-          <div className="rail-avatar" title={myName}>
-            <Avatar name={myName} id={user?.id} size={38} />
+          <button type="button" className="rail-avatar" title="个人资料" onClick={() => navigate("/profile")}>
+            <Avatar name={myName} id={user?.id} size={38} src={user?.userAvatar || undefined} />
             <span className={wsStatus === "CONNECTED" ? "status-dot ok" : "status-dot bad"} />
-          </div>
+          </button>
           <button type="button" className="rail-btn" title="退出登录" onClick={logout}>
             <IconLogout />
           </button>

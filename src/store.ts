@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { api, clearAuth, saveAuth } from "./api";
 import type { LoginInfo, User } from "./types";
 
-interface AuthState { login: LoginInfo | null; user: User | null; restore: () => Promise<void>; signIn: (account: string, password: string) => Promise<void>; signOut: () => void }
+interface AuthState { login: LoginInfo | null; user: User | null; restore: () => Promise<void>; signIn: (account: string, password: string) => Promise<void>; signOut: () => void; updateUser: (partial: Partial<User>) => void }
 
 export const useAuthStore = create<AuthState>((set) => ({
   login: null,
@@ -22,5 +22,6 @@ export const useAuthStore = create<AuthState>((set) => ({
     const user = await api<User>("/user/detail");
     set({ login, user });
   },
-  signOut() { clearAuth(); set({ login: null, user: null }); }
+  signOut() { clearAuth(); set({ login: null, user: null }); },
+  updateUser(partial) { set((state) => ({ user: state.user ? { ...state.user, ...partial } : state.user })); }
 }));

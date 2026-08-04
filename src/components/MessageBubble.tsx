@@ -7,10 +7,11 @@ interface MessageBubbleProps {
   /** 头像展示名称与 ID：我的消息用当前用户，对方消息用会话好友。 */
   avatarName: string;
   avatarId?: number;
+  avatarSrc?: string;
 }
 
 /** 聊天消息气泡：左侧头像 + 右侧内容；我的消息整体右对齐。 */
-export default function MessageBubble({ message, avatarName, avatarId }: MessageBubbleProps) {
+export default function MessageBubble({ message, avatarName, avatarId, avatarSrc }: MessageBubbleProps) {
   const body = (() => {
     if (message.type === "TEXT") return <p className="msg-text">{(message.content as TextMessageContent).text}</p>;
     const content = message.content as FileMessageContent;
@@ -33,7 +34,7 @@ export default function MessageBubble({ message, avatarName, avatarId }: Message
 
   return (
     <div className={message.mine ? "msg mine" : "msg"}>
-      <Avatar name={avatarName} id={avatarId} size={36} />
+      <Avatar name={avatarName} id={avatarId} size={36} src={avatarSrc} />
       <div className="msg-main">
         <div className="bubble">{body}</div>
         <span className="msg-time">{formatTime(message.createTime)}</span>

@@ -250,12 +250,13 @@ export default function ChatPanel({ friend, messages, hasOlder, onLoadOlder, onA
           "day" in item
             ? <div className="day-divider" key={item.day}>{item.day}</div>
             : "status" in item
-              ? <PendingBubble key={item.clientMessageId} item={item} avatarName={myName} avatarId={user?.id} onResend={() => void submitPending(item)} />
+              ? <PendingBubble key={item.clientMessageId} item={item} avatarName={myName} avatarId={user?.id} avatarSrc={user?.userAvatar} onResend={() => void submitPending(item)} />
               : <MessageBubble
                   key={item.messageId}
                   message={item}
                   avatarName={item.mine ? myName : peerName}
                   avatarId={item.mine ? user?.id : friend.user.id}
+                  avatarSrc={item.mine ? user?.userAvatar : undefined}
                 />
         )) : <p className="chat-empty">暂无消息，打个招呼吧</p>}
       </div>
@@ -308,7 +309,7 @@ export default function ChatPanel({ friend, messages, hasOlder, onLoadOlder, onA
 }
 
 /** 待确认消息气泡：转圈显示发送/上传进度，失败时提供重新发送按钮。 */
-function PendingBubble({ item, avatarName, avatarId, onResend }: { item: PendingMessage; avatarName: string; avatarId?: number; onResend: () => void }) {
+function PendingBubble({ item, avatarName, avatarId, avatarSrc, onResend }: { item: PendingMessage; avatarName: string; avatarId?: number; avatarSrc?: string; onResend: () => void }) {
   const body = (() => {
     if (item.type === "TEXT") return <p className="msg-text">{item.text}</p>;
     if (item.type === "IMAGE") return item.url ? <img className="msg-image" src={item.url} alt={item.file?.name || "图片"} /> : null;
@@ -325,7 +326,7 @@ function PendingBubble({ item, avatarName, avatarId, onResend }: { item: Pending
   })();
   return (
     <div className={item.status === "failed" ? "msg mine pending failed" : "msg mine pending"}>
-      <Avatar name={avatarName} id={avatarId} size={36} />
+      <Avatar name={avatarName} id={avatarId} size={36} src={avatarSrc} />
       <div className="msg-main">
         <div className="bubble">{body}</div>
         <div className="msg-status">
