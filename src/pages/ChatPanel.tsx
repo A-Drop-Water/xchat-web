@@ -14,6 +14,8 @@ interface ChatPanelProps {
   onLoadOlder: () => void;
   /** 新消息（发送成功回执或 WebSocket 推送）进入全局收件箱。 */
   onAppend: (message: InboxMessage) => void;
+  /** 撤回本人 2 分钟内发送的消息。 */
+  onRecall: (message: InboxMessage) => void;
   onError: (message: string) => void;
   wsStatus: WebSocketStatus;
   wsDetail: string;
@@ -67,7 +69,7 @@ function createPending(type: MessageType, text: string | undefined, file: File |
 }
 
 /** 私聊窗口：消息记录、加载更早、图片/视频/文件发送工具栏与输入框。 */
-export default function ChatPanel({ friend, messages, hasOlder, onLoadOlder, onAppend, onError, wsStatus, wsDetail, connectionId, onReconnect }: ChatPanelProps) {
+export default function ChatPanel({ friend, messages, hasOlder, onLoadOlder, onAppend, onRecall, onError, wsStatus, wsDetail, connectionId, onReconnect }: ChatPanelProps) {
   const user = useAuthStore((state) => state.user);
   const [text, setText] = useState("");
   const [messageType, setMessageType] = useState<MessageType>("TEXT");
@@ -174,7 +176,7 @@ export default function ChatPanel({ friend, messages, hasOlder, onLoadOlder, onA
           setPreparedFile({ identity, type: item.type, content });
         }
       }
-      const message = await api<InboxMessage>("/messages/private", "POST", {
+      const message = await api<InboxMessage>("/messages/private/async", "POST", {
         targetUserId: friend.user.id, clientMessageId: item.clientMessageId, type: item.type, content
       });
       onAppend(message);
@@ -252,12 +254,13 @@ export default function ChatPanel({ friend, messages, hasOlder, onLoadOlder, onA
             : "status" in item
               ? <PendingBubble key={item.clientMessageId} item={item} avatarName={myName} avatarId={user?.id} avatarSrc={user?.userAvatar} onResend={() => void submitPending(item)} />
               : <MessageBubble
-                  key={item.messageId}
-                  message={item}
-                  avatarName={item.mine ? myName : peerName}
-                  avatarId={item.mine ? user?.id : friend.user.id}
-                  avatarSrc={item.mine ? user?.userAvatar : undefined}
-                />
+                key={item.messageId}
+                message={item}
+                avatarName={item.mine ? myName : peerName}
+                avatarId={item.mine ? user?.id : friend.user.id}
+                avatarSrc={item.mine ? user?.userAvatar : undefined}
+                onRecall={onRecall}
+              />
         )) : <p className="chat-empty">暂无消息，打个招呼吧</p>}
       </div>
 

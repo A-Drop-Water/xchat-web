@@ -8,10 +8,12 @@ export interface Group { roomId: string; ownerUserId: number; groupName: string;
 export interface GroupDetail extends Group { activeMemberCount: number }
 export interface GroupMember { user: PublicUser; role: string; status: string; joinTime: string }
 
-export type MessageType = "TEXT" | "IMAGE" | "VIDEO" | "FILE" | "SYSTEM";
+export type MessageType = "TEXT" | "IMAGE" | "VIDEO" | "FILE" | "SYSTEM" | "RECALL";
 export interface TextMessageContent { text: string }
 /** 系统消息文案：text 为接收方视角，ownText 为发送方视角，展示时按 mine 切换。 */
 export interface SystemMessageContent { text: string; ownText: string }
+/** 撤回事件 content：仅含被撤回消息 ID，客户端收到后按它翻转本地缓存并跳过事件行本身。 */
+export interface RecallMessageContent { targetMessageId: string }
 export interface FileMessageContent {
   fileId: string;
   url: string;
@@ -21,7 +23,7 @@ export interface FileMessageContent {
 }
 export interface ImageMessageContent extends FileMessageContent { width: number; height: number }
 export interface VideoMessageContent extends FileMessageContent { width: number; height: number; durationSeconds: number }
-export type MessageContent = TextMessageContent | ImageMessageContent | VideoMessageContent | FileMessageContent | SystemMessageContent;
+export type MessageContent = TextMessageContent | ImageMessageContent | VideoMessageContent | FileMessageContent | SystemMessageContent | RecallMessageContent;
 
 /** 当前用户 Inbox 视角下的消息；所有 bigint 字段均由后端以字符串返回。 */
 export interface InboxMessage {
@@ -35,6 +37,8 @@ export interface InboxMessage {
   preview: string;
   createTime: string;
   mine: boolean;
+  /** 消息已被发送者撤回：content 为空对象，展示按 mine 输出墓碑文案。 */
+  recalled: boolean;
 }
 
 export interface MessageSyncResult { records: InboxMessage[]; nextSequence: string; hasMore: boolean }

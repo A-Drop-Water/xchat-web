@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { useAuthStore } from "../store";
-import type { Conversation, ConversationLastMessage, Friend, InboxMessage, MessageHistoryResult, MessageSyncResult, Page } from "../types";
+import type { Conversation, ConversationLastMessage, Friend, InboxMessage, MessageHistoryResult, MessageSyncResult, Page, RecallMessageContent } from "../types";
 import { ChatWebSocketClient, type WebSocketStatus } from "../websocket-client";
 import ChatPanel from "./ChatPanel";
 import { Avatar, IconChat, IconContacts, IconLogout } from "../components/icons";
@@ -76,6 +76,21 @@ export default function MainPage() {
   const append = (message: InboxMessage) => {
     if (BigInt(message.sequence) <= BigInt(cursor.current)) return;
     cursor.current = message.sequence;
+    if (message.type === "RECALL") {
+      // 撤回事件是投递信号：按 targetMessageId 把本地缓存的原消息翻转为墓碑，事件行本身不进时间线；
+      // 原文尚未到达（异步投影滞后）时翻转落空，后续原文到达会以 recalled=true 渲染墓碑。
+      const target = (message.content as RecallMessageContent).targetMessageId;
+      setInbox((current) => {
+        const next = target ? current.map((item) =>
+          item.messageId === target ? { ...item, recalled: true, content: {} } : item
+        ) : current;
+        persist(next);
+        return next;
+      });
+      // 会话列表预览以服务端快照为准（撤回不置顶、不动未读数，仅最后消息预览变为墓碑文案）。
+      void fetchConversations();
+      return;
+    }
     setInbox((current) => {
       const next = [...current.filter((item) => item.messageId !== message.messageId), message]
         .sort((a, b) => seqNum(a.sequence) - seqNum(b.sequence))
@@ -131,6 +146,19 @@ export default function MainPage() {
   const markConversationRead = (roomId: string) => {
     setConversations((prev) => prev.map((item) => (item.roomId === roomId ? { ...item, unreadCount: 0 } : item)));
     reportRead(roomId);
+  };
+
+  /** 撤回本人 2 分钟内发送的消息：成功响应即撤回视图，本地翻转墓碑并刷新会话预览；重复撤回服务端静默成功。 */
+  const recallMessage = async (message: InboxMessage) => {
+    try {
+      const recalled = await api<InboxMessage>("/messages/private/recall", "POST", { messageId: message.messageId });
+      setInbox((current) => current.map((item) =>
+        item.messageId === recalled.messageId ? { ...item, recalled: true, content: {} } : item
+      ));
+      void fetchConversations();
+    } catch (error) {
+      notify(`撤回失败：${(error as Error).message}`);
+    }
   };
 
   /**
@@ -261,10 +289,10 @@ export default function MainPage() {
     [conversations, deletedRoomIds]
   );
 
-  /** 会话预览：撤回优先；系统消息按本人视角；群聊非本人消息加“昵称：”前缀；私聊不展示名字。 */
+  /** 会话预览：已撤回消息用服务端按 mine 计算的墓碑文案；系统消息按本人视角；群聊非本人消息加“昵称：”前缀；私聊不展示名字。 */
   const previewText = (last: ConversationLastMessage | null | undefined): string => {
     if (!last) return "暂无消息，打个招呼吧";
-    if (last.recalled) return "[撤回的消息]";
+    if (last.recalled) return last.preview || "[撤回的消息]";
     if (last.type === "SYSTEM") return last.mine ? last.ownPreview || last.preview : last.preview;
     if (last.senderNickname && !last.mine) return `${last.senderNickname}：${last.preview}`;
     return last.preview;
@@ -297,9 +325,11 @@ export default function MainPage() {
   const visibleMessages = useMemo(() => {
     if (!selected) return [];
     const roomId = roomIdByUser[selected.user.id];
-    return roomId
+    // 撤回事件只承担投递信号，不渲染成气泡；正常已被 append 过滤，此处兜底历史缓存中的残留。
+    const roomMessages = roomId
       ? inbox.filter((message) => message.roomId === roomId)
       : inbox.filter((message) => !message.mine && message.senderUserId === selected.user.id);
+    return roomMessages.filter((message) => message.type !== "RECALL");
   }, [inbox, selected, roomIdByUser]);
 
   const myName = user?.userName || user?.userAccount || "我";
@@ -377,6 +407,7 @@ export default function MainPage() {
           hasOlder={hasOlderByUser[selected.user.id] ?? false}
           onLoadOlder={() => void loadHistoryFor(selected, true)}
           onAppend={append}
+          onRecall={recallMessage}
           onError={notify}
           wsStatus={wsStatus}
           wsDetail={wsDetail}
