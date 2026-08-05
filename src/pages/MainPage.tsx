@@ -26,6 +26,9 @@ export default function MainPage() {
   const [wsDetail, setWsDetail] = useState("");
   const [connectionId, setConnectionId] = useState("");
   const [roomIdByUser, setRoomIdByUser] = useState<Record<number, string>>({});
+  // 长生命周期回调（WebSocket 连接回调只创建一次）需要读取最新状态，用 ref 镜像。
+  const conversationsRef = useRef<Conversation[]>([]);
+  const roomIdByUserRef = useRef<Record<number, string>>({});
   const [historyCursorByUser, setHistoryCursorByUser] = useState<Record<number, string | null>>({});
   const [hasOlderByUser, setHasOlderByUser] = useState<Record<number, boolean>>({});
   const [toast, setToast] = useState<string | null>(null);
@@ -49,6 +52,9 @@ export default function MainPage() {
   const persistDeleted = (next: Set<string>) => {
     localStorage.setItem(deletedKey, JSON.stringify([...next]));
   };
+
+  useEffect(() => { conversationsRef.current = conversations; }, [conversations]);
+  useEffect(() => { roomIdByUserRef.current = roomIdByUser; }, [roomIdByUser]);
 
   useEffect(() => {
     selectedRef.current = selected;
@@ -81,6 +87,7 @@ export default function MainPage() {
     if (friendId) {
       setRoomIdByUser((prev) => (prev[friendId] ? prev : { ...prev, [friendId]: message.roomId }));
     }
+    patchConversationList(message);
   };
 
   /** 历史消息（可能早于当前游标）按 messageId 合并，不推进游标。 */
@@ -113,6 +120,59 @@ export default function MainPage() {
     } catch (error) {
       notify(`会话列表加载失败：${(error as Error).message}`);
     }
+  };
+
+  /** 上报已读：服务端清零未读数并推进已读位置；失败静默，下次重连快照自愈。 */
+  const reportRead = (roomId: string) => {
+    void api(`/conversations/${roomId}/read`, "POST").catch(() => {});
+  };
+
+  /** 进入会话：本地乐观清零 + 服务端上报；幂等，重复调用无副作用。 */
+  const markConversationRead = (roomId: string) => {
+    setConversations((prev) => prev.map((item) => (item.roomId === roomId ? { ...item, unreadCount: 0 } : item)));
+    reportRead(roomId);
+  };
+
+  /**
+   * 在线实时补丁：新消息到达时同步会话列表的预览、未读与排序。
+   *
+   * <p>快照外的房间（如在线加好友的欢迎消息）与 SYSTEM 消息（推送不含 ownPreview）
+   * 一律补拉全量快照，避免本地拼出残缺数据。正在查看的会话收到消息不加未读，
+   * 并再次上报已读，抵消发送事务对服务端未读的 +1。</p>
+   */
+  const patchConversationList = (message: InboxMessage) => {
+    const selectedFriend = selectedRef.current;
+    const openRoomId = selectedFriend ? roomIdByUserRef.current[selectedFriend.user.id] : undefined;
+    const inOpenRoom = openRoomId === message.roomId;
+    if (inOpenRoom && !message.mine) reportRead(message.roomId);
+    if (message.type === "SYSTEM" || !conversationsRef.current.some((item) => item.roomId === message.roomId)) {
+      void fetchConversations();
+      return;
+    }
+    const last: ConversationLastMessage = {
+      messageId: message.messageId,
+      type: message.type,
+      preview: message.preview,
+      ownPreview: null,
+      recalled: false,
+      mine: message.mine,
+      senderNickname: null,
+      createTime: message.createTime,
+    };
+    setConversations((prev) => {
+      const next = prev.map((item) =>
+        item.roomId === message.roomId
+          ? { ...item, lastMessage: last, unreadCount: message.mine || inOpenRoom ? item.unreadCount : item.unreadCount + 1 }
+          : item
+      );
+      const moved = next.find((item) => item.roomId === message.roomId);
+      if (!moved) return prev;
+      // 排序近似快照语义（置顶优先、最后活跃时间倒序）：更新项移到所属分组顶部。
+      const others = next.filter((item) => item.roomId !== message.roomId);
+      const sameGroup = others.filter((item) => item.pinned === moved.pinned);
+      const otherGroup = others.filter((item) => item.pinned !== moved.pinned);
+      return [...sameGroup, moved, ...otherGroup];
+    });
   };
 
   useEffect(() => {
@@ -172,7 +232,11 @@ export default function MainPage() {
       mergeHistory(page.records);
       setHistoryCursorByUser((prev) => ({ ...prev, [friend.user.id]: page.nextCursor }));
       setHasOlderByUser((prev) => ({ ...prev, [friend.user.id]: page.hasMore }));
-      if (page.records[0]) setRoomIdByUser((prev) => ({ ...prev, [friend.user.id]: page.records[0].roomId }));
+      if (page.records[0]) {
+        setRoomIdByUser((prev) => ({ ...prev, [friend.user.id]: page.records[0].roomId }));
+        // 首次加载即"进入会话"：上报已读；加载更早历史不重复上报。
+        if (!older) markConversationRead(page.records[0].roomId);
+      }
     } catch (error) {
       notify(`历史消息加载失败：${(error as Error).message}`);
     }
@@ -225,6 +289,8 @@ export default function MainPage() {
     setSelected(friend);
     setTab("messages");
     setRoomIdByUser((prev) => (prev[peer.id] ? prev : { ...prev, [peer.id]: conversation.roomId }));
+    // 立即乐观清零（不等历史加载与上报返回），服务端清零由 loadHistoryFor 完成。
+    setConversations((prev) => prev.map((item) => (item.roomId === conversation.roomId ? { ...item, unreadCount: 0 } : item)));
     void loadHistoryFor(friend);
   };
 
