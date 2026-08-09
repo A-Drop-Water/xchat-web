@@ -27,13 +27,13 @@ export type MessageContent = TextMessageContent | ImageMessageContent | VideoMes
 
 /** 当前用户 Inbox 视角下的消息；所有 bigint 字段均由后端以字符串返回。 */
 export interface InboxMessage {
-  sequence: string;
   messageId: string;
   roomId: string;
   senderUserId: number;
   clientMessageId: string;
   type: MessageType;
-  content: MessageContent;
+  /** recalled=true 时后端返回空对象，正常消息按具体类型解析。 */
+  content: MessageContent | Record<string, never>;
   preview: string;
   createTime: string;
   mine: boolean;
@@ -41,7 +41,9 @@ export interface InboxMessage {
   recalled: boolean;
 }
 
-export interface MessageSyncResult { records: InboxMessage[]; nextSequence: string; hasMore: boolean }
+/** MQ Broker 已受理的发送结果；此时服务端 messageId 可能尚未生成。 */
+export interface MessageSendResult { clientMessageId: string; targetUserId: number; type: MessageType; acceptedAt: string }
+export interface RecentMessageResult { records: InboxMessage[]; nextMessageId: string; hasMore: boolean }
 export interface MessageHistoryResult { records: InboxMessage[]; nextCursor: string | null; hasMore: boolean }
 
 /** 会话列表最后一条可见消息的展示视图。 */

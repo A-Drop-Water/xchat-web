@@ -1,7 +1,7 @@
 import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { api, uploadObject } from "../api";
 import { useAuthStore } from "../store";
-import type { FileUploadUrl, Friend, ImageMessageContent, InboxMessage, MessageType, VideoMessageContent } from "../types";
+import type { FileUploadUrl, Friend, ImageMessageContent, InboxMessage, MessageSendResult, MessageType, VideoMessageContent } from "../types";
 import type { WebSocketStatus } from "../websocket-client";
 import MessageBubble from "../components/MessageBubble";
 import { Avatar, IconFile, IconImage, IconSend, IconVideo } from "../components/icons";
@@ -12,8 +12,6 @@ interface ChatPanelProps {
   messages: InboxMessage[];
   hasOlder: boolean;
   onLoadOlder: () => void;
-  /** 新消息（发送成功回执或 WebSocket 推送）进入全局收件箱。 */
-  onAppend: (message: InboxMessage) => void;
   /** 撤回本人 2 分钟内发送的消息。 */
   onRecall: (message: InboxMessage) => void;
   onError: (message: string) => void;
@@ -44,6 +42,7 @@ type DayMarker = { day: string };
  * 失败后保留内容，可通过“重新发送”按钮使用同一个 clientMessageId 重试。
  */
 interface PendingMessage {
+  targetUserId: number;
   clientMessageId: string;
   type: MessageType;
   text?: string;
@@ -52,11 +51,12 @@ interface PendingMessage {
   url?: string;
   progress: number;
   createdAt: number;
-  status: "sending" | "failed";
+  status: "sending" | "sent" | "failed";
 }
 
-function createPending(type: MessageType, text: string | undefined, file: File | undefined): PendingMessage {
+function createPending(targetUserId: number, type: MessageType, text: string | undefined, file: File | undefined): PendingMessage {
   return {
+    targetUserId,
     clientMessageId: crypto.randomUUID(),
     type,
     text,
@@ -69,7 +69,7 @@ function createPending(type: MessageType, text: string | undefined, file: File |
 }
 
 /** 私聊窗口：消息记录、加载更早、图片/视频/文件发送工具栏与输入框。 */
-export default function ChatPanel({ friend, messages, hasOlder, onLoadOlder, onAppend, onRecall, onError, wsStatus, wsDetail, connectionId, onReconnect }: ChatPanelProps) {
+export default function ChatPanel({ friend, messages, hasOlder, onLoadOlder, onRecall, onError, wsStatus, wsDetail, connectionId, onReconnect }: ChatPanelProps) {
   const user = useAuthStore((state) => state.user);
   const [text, setText] = useState("");
   const [messageType, setMessageType] = useState<MessageType>("TEXT");
@@ -91,10 +91,20 @@ export default function ChatPanel({ friend, messages, hasOlder, onLoadOlder, onA
   );
   useEffect(() => () => { if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl); }, [imagePreviewUrl]);
 
+  // 切换会话时清空编辑区，但 pending 按 targetUserId 保留，返回原会话仍能看到 sending/sent/failed 状态。
+  useEffect(() => {
+    setText("");
+    setFile(null);
+    setPreparedFile(null);
+    setMessageType("TEXT");
+    if (fileInput.current) fileInput.current.value = "";
+  }, [friend.user.id]);
+
   // 新消息或待确认消息到达（含首次进入会话）时滚动到底部；加载更早消息只会在头部插入，不会触发滚动。
   useEffect(() => {
     const lastReal = messages[messages.length - 1];
-    const lastPending = pending[pending.length - 1];
+    const roomPending = pending.filter((item) => item.targetUserId === friend.user.id);
+    const lastPending = roomPending[roomPending.length - 1];
     const lastId = lastPending ? `pending:${lastPending.clientMessageId}` : lastReal?.messageId ?? null;
     const isNew = lastId !== null && lastId !== lastIdRef.current;
     lastIdRef.current = lastId;
@@ -176,12 +186,14 @@ export default function ChatPanel({ friend, messages, hasOlder, onLoadOlder, onA
           setPreparedFile({ identity, type: item.type, content });
         }
       }
-      const message = await api<InboxMessage>("/messages/private/async", "POST", {
-        targetUserId: friend.user.id, clientMessageId: item.clientMessageId, type: item.type, content
+      await api<MessageSendResult>("/messages/private", "POST", {
+        targetUserId: item.targetUserId, clientMessageId: item.clientMessageId, type: item.type, content
       });
-      onAppend(message);
-      if (item.url) URL.revokeObjectURL(item.url);
-      setPending((list) => list.filter((p) => p.clientMessageId !== item.clientMessageId));
+      // HTTP 200 表示 Broker 已受理。发送方保留本地气泡，不等待自己的 WebSocket 回声；
+      // 后续近期消息或历史查询拿到同 clientMessageId 的正式消息时，上方 effect 再完成替换。
+      setPending((list) => list.map((p) =>
+        p.clientMessageId === item.clientMessageId ? { ...p, status: "sent", progress: 100 } : p
+      ));
     } catch (error) {
       onError(`发送失败：${(error as Error).message}`);
       setPending((list) => list.map((p) => (p.clientMessageId === item.clientMessageId ? { ...p, status: "failed" } : p)));
@@ -194,7 +206,7 @@ export default function ChatPanel({ friend, messages, hasOlder, onLoadOlder, onA
     event.preventDefault();
     if (messageType === "TEXT" ? !text.trim() : !file) return;
     // 先上屏待确认气泡，再异步上传与提交。
-    const item = createPending(messageType, messageType === "TEXT" ? text.trim() : undefined, messageType === "TEXT" ? undefined : file ?? undefined);
+    const item = createPending(friend.user.id, messageType, messageType === "TEXT" ? text.trim() : undefined, messageType === "TEXT" ? undefined : file ?? undefined);
     setPending((list) => [...list, item]);
     setText("");
     setFile(null);
@@ -216,7 +228,7 @@ export default function ChatPanel({ friend, messages, hasOlder, onLoadOlder, onA
       pushDay(message.createTime);
       result.push(message);
     }
-    for (const item of pending) {
+    for (const item of pending.filter((item) => item.targetUserId === friend.user.id)) {
       pushDay(new Date(item.createdAt).toISOString());
       result.push(item);
     }
@@ -338,6 +350,8 @@ function PendingBubble({ item, avatarName, avatarId, avatarSrc, onResend }: { it
               <span className="spinner" />
               {item.type === "TEXT" ? "发送中…" : `上传 ${item.progress}%`}
             </span>
+          ) : item.status === "sent" ? (
+            <span className="pending-status">已发送</span>
           ) : (
             <button type="button" className="resend-btn" onClick={onResend}>重新发送</button>
           )}

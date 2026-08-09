@@ -19,7 +19,7 @@ XChat Web 是 XChat 的 Web 客户端。界面仿照 QQ：登录注册后进入�
 - 联系人页展示当前好友列表，点击好友可进入对应会话；
 - 个人资料编辑：点击左侧导航栏自己的头像进入，可修改昵称、个性签名与头像链接，保存后即时生效；
 - 文本、图片、视频、文件消息发送；图片/视频/文件经预签名地址直传对象存储，前端为每次发送生成 `clientMessageId`，HTTP 失败重试不改变该值；
-- 进入主界面即申请一次性 ticket 建立 `WEB` WebSocket，接收 `CONNECTED`、`REPLACED` 和 `MESSAGE`；断线后点击连接状态标签可重新申请 ticket，并通过 Inbox sequence 调用同步接口补拉；
+- 进入主界面即申请一次性 ticket 建立 `WEB` WebSocket，接收 `CONNECTED`、`REPLACED` 和 `MESSAGE`；断线重连后先携带本地最大服务端 messageId 拉取近期消息，再刷新会话列表；
 - 浏览器在协议层自动回复服务端 Ping 的 Pong；不使用自定义文本心跳；
 - 统一处理后端 `BaseResponse` 与 Sa-Token 动态请求头。
 
@@ -46,7 +46,7 @@ VITE_API_BASE_URL=http://localhost:8080/api
 npm run build
 ```
 
-真实联调时需要先准备两个正常好友账号：A 在“私聊消息”页填写 B 的用户 ID 并发送文本；B 建立 WebSocket 后会收到 `MESSAGE`。即使 B 当时离线，重新连接后点击“同步消息”也会按 Inbox sequence 补拉。HTTP 成功代表消息已提交；仅未收到 WebSocket 推送时不要重新发送。
+真实联调时需要先准备两个正常好友账号：A 向 B 发送消息后，本地气泡立即显示 `sending`，Broker 受理的 HTTP 200 会把它改为 `sent`，A 不等待自己的 WebSocket 回声。B 在线时通过 WebSocket 收到 `MESSAGE`；B 离线重连后会按 messageId 拉取近期消息并刷新会话列表，点进本地落后的会话时再补历史。
 
 ## 原生版本归档
 

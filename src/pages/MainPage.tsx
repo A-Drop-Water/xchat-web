@@ -2,15 +2,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { useAuthStore } from "../store";
-import type { Conversation, ConversationLastMessage, Friend, InboxMessage, MessageHistoryResult, MessageSyncResult, Page, RecallMessageContent } from "../types";
+import type { Conversation, ConversationLastMessage, Friend, InboxMessage, MessageHistoryResult, Page, RecallMessageContent, RecentMessageResult } from "../types";
 import { ChatWebSocketClient, type WebSocketStatus } from "../websocket-client";
 import ChatPanel from "./ChatPanel";
 import { Avatar, IconChat, IconContacts, IconLogout } from "../components/icons";
-import { formatListTime, seqNum } from "../utils";
+import { compareMessageId, formatListTime } from "../utils";
 
 type Tab = "messages" | "contacts";
 
-/** 主界面：左侧导航栏 + 会话/联系人列表 + 聊天窗口；进入即建立 WebSocket 连接并同步消息。 */
+/** 主界面：左侧导航栏 + 会话/联系人列表 + 聊天窗口；重连后按 messageId 恢复近期消息与会话快照。 */
 export default function MainPage() {
   const { user, signOut } = useAuthStore();
   const navigate = useNavigate();
@@ -20,7 +20,8 @@ export default function MainPage() {
   const [selected, setSelected] = useState<Friend | null>(null);
   const selectedRef = useRef<Friend | null>(null);
   const [inbox, setInbox] = useState<InboxMessage[]>([]);
-  const cursor = useRef("0");
+  const inboxRef = useRef<InboxMessage[]>([]);
+  const latestMessageId = useRef("0");
   const client = useRef<ChatWebSocketClient | null>(null);
   const [wsStatus, setWsStatus] = useState<WebSocketStatus>("DISCONNECTED");
   const [wsDetail, setWsDetail] = useState("");
@@ -35,7 +36,7 @@ export default function MainPage() {
   const toastTimer = useRef<number | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [deletedRoomIds, setDeletedRoomIds] = useState<Set<string>>(new Set());
-  const storageKey = `xchat.inbox.v2.${loginId}`;
+  const storageKey = `xchat.inbox.v3.${loginId}`;
   const deletedKey = `xchat.deleted-rooms.${loginId}`;
 
   useEffect(() => {
@@ -55,6 +56,7 @@ export default function MainPage() {
 
   useEffect(() => { conversationsRef.current = conversations; }, [conversations]);
   useEffect(() => { roomIdByUserRef.current = roomIdByUser; }, [roomIdByUser]);
+  useEffect(() => { inboxRef.current = inbox; }, [inbox]);
 
   useEffect(() => {
     selectedRef.current = selected;
@@ -67,15 +69,14 @@ export default function MainPage() {
   };
   useEffect(() => () => { if (toastTimer.current) window.clearTimeout(toastTimer.current); }, []);
 
-  /** 收件箱本地持久化，只保留最近 200 条，便于刷新后恢复游标。 */
+  /** 收件箱本地持久化，只保留最近 200 条，并保存最大服务端 messageId 作为重连游标。 */
   const persist = (next: InboxMessage[]) => {
-    localStorage.setItem(storageKey, JSON.stringify({ messages: next.slice(-200), sequence: cursor.current }));
+    localStorage.setItem(storageKey, JSON.stringify({ messages: next.slice(-200), latestMessageId: latestMessageId.current }));
   };
 
-  /** 新消息按 sequence 顺序追加并去重；同时推导该好友的 roomId，用于会话列表预览。 */
+  /** 服务端消息按 messageId 合并去重；同时推导好友 roomId，并更新本地最大恢复游标。 */
   const append = (message: InboxMessage) => {
-    if (BigInt(message.sequence) <= BigInt(cursor.current)) return;
-    cursor.current = message.sequence;
+    if (BigInt(message.messageId) > BigInt(latestMessageId.current)) latestMessageId.current = message.messageId;
     if (message.type === "RECALL") {
       // 撤回事件是投递信号：按 targetMessageId 把本地缓存的原消息翻转为墓碑，事件行本身不进时间线；
       // 原文尚未到达（异步投影滞后）时翻转落空，后续原文到达会以 recalled=true 渲染墓碑。
@@ -93,7 +94,7 @@ export default function MainPage() {
     }
     setInbox((current) => {
       const next = [...current.filter((item) => item.messageId !== message.messageId), message]
-        .sort((a, b) => seqNum(a.sequence) - seqNum(b.sequence))
+        .sort((a, b) => compareMessageId(a.messageId, b.messageId))
         .slice(-200);
       persist(next);
       return next;
@@ -105,26 +106,31 @@ export default function MainPage() {
     patchConversationList(message);
   };
 
-  /** 历史消息（可能早于当前游标）按 messageId 合并，不推进游标。 */
+  /** 历史消息按 messageId 合并；若包含更新消息，也同步推进本地最大服务端 messageId。 */
   const mergeHistory = (records: InboxMessage[]) => {
+    for (const record of records) {
+      if (BigInt(record.messageId) > BigInt(latestMessageId.current)) latestMessageId.current = record.messageId;
+    }
     setInbox((current) => {
       const merged = new Map([...current, ...records].map((item) => [item.messageId, item]));
-      const next = [...merged.values()].sort((a, b) => seqNum(a.sequence) - seqNum(b.sequence)).slice(-400);
+      const next = [...merged.values()].sort((a, b) => compareMessageId(a.messageId, b.messageId)).slice(-400);
       persist(next);
       return next;
     });
   };
 
-  const sync = async () => {
+  /** 重连恢复：按本地最大服务端 messageId 连续拉取，不能从 WebSocket 跳号推断缺失。 */
+  const fetchRecentMessages = async () => {
     try {
       let hasMore = true;
       while (hasMore) {
-        const page = await api<MessageSyncResult>(`/messages/sync?afterSequence=${encodeURIComponent(cursor.current)}&limit=100`);
+        const page = await api<RecentMessageResult>(`/messages/recent?afterMessageId=${encodeURIComponent(latestMessageId.current)}&limit=100`);
         page.records.forEach(append);
+        if (BigInt(page.nextMessageId) > BigInt(latestMessageId.current)) latestMessageId.current = page.nextMessageId;
         hasMore = page.hasMore;
       }
     } catch (error) {
-      notify(`消息同步失败：${(error as Error).message}`);
+      notify(`近期消息恢复失败：${(error as Error).message}`);
     }
   };
 
@@ -208,10 +214,14 @@ export default function MainPage() {
       .then((page) => setFriends(page.records))
       .catch((error: Error) => notify(error.message));
     try {
-      const saved = JSON.parse(localStorage.getItem(storageKey) || "null") as { messages?: InboxMessage[]; sequence?: string } | null;
-      if (saved?.messages && saved.sequence) {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || "null") as { messages?: InboxMessage[]; latestMessageId?: string } | null;
+      if (saved?.messages) {
         setInbox(saved.messages);
-        cursor.current = saved.sequence;
+        inboxRef.current = saved.messages;
+        latestMessageId.current = saved.latestMessageId || saved.messages.reduce(
+          (max, item) => BigInt(item.messageId) > BigInt(max) ? item.messageId : max,
+          "0"
+        );
       }
     } catch {
       localStorage.removeItem(storageKey);
@@ -222,16 +232,12 @@ export default function MainPage() {
         setWsStatus(next);
         setWsDetail(message || "");
         if (next === "CONNECTED") {
-          void sync();
-          void fetchConversations();
+          // 恢复顺序固定：先补当前用户的近期消息，再用服务端全量会话快照判断各会话是否仍落后。
+          void fetchRecentMessages().then(() => fetchConversations());
         }
       },
       onConnectionId: setConnectionId,
-      onMessage: (message) => {
-        // 出现序号空洞说明中间消息缺失，直接按游标补拉。
-        if (BigInt(message.sequence) > BigInt(cursor.current) + 1n) void sync();
-        else append(message);
-      }
+      onMessage: append
     });
     client.current = websocket;
     void websocket.connect().catch((error: Error) => {
@@ -270,10 +276,35 @@ export default function MainPage() {
     }
   };
 
+  /** 当前会话本地已有的最大服务端消息 ID；本地发送气泡没有 messageId，不参与这个判断。 */
+  const latestRoomMessageId = (roomId: string): string | null => {
+    let latest: string | null = null;
+    for (const message of inboxRef.current) {
+      if (message.roomId === roomId && (!latest || BigInt(message.messageId) > BigInt(latest))) {
+        latest = message.messageId;
+      }
+    }
+    return latest;
+  };
+
+  /** 只有点进会话且本地消息落后于会话快照时，才请求该会话最新历史。 */
+  const loadHistoryWhenBehind = (friend: Friend, conversation?: Conversation) => {
+    if (!conversation?.lastMessage) return;
+    const localLatest = latestRoomMessageId(conversation.roomId);
+    if (!localLatest || BigInt(localLatest) < BigInt(conversation.lastMessage.messageId)) {
+      void loadHistoryFor(friend);
+    }
+  };
+
   const selectFriend = (friend: Friend) => {
     setSelected(friend);
     setTab("messages");
-    void loadHistoryFor(friend);
+    const conversation = conversationsRef.current.find((item) => item.peer?.id === friend.user.id);
+    if (conversation) {
+      setRoomIdByUser((prev) => (prev[friend.user.id] ? prev : { ...prev, [friend.user.id]: conversation.roomId }));
+      markConversationRead(conversation.roomId);
+    }
+    loadHistoryWhenBehind(friend, conversation);
   };
 
   const logout = () => {
@@ -317,9 +348,9 @@ export default function MainPage() {
     setSelected(friend);
     setTab("messages");
     setRoomIdByUser((prev) => (prev[peer.id] ? prev : { ...prev, [peer.id]: conversation.roomId }));
-    // 立即乐观清零（不等历史加载与上报返回），服务端清零由 loadHistoryFor 完成。
-    setConversations((prev) => prev.map((item) => (item.roomId === conversation.roomId ? { ...item, unreadCount: 0 } : item)));
-    void loadHistoryFor(friend);
+    // 立即乐观清零并上报；只有本地消息落后于会话快照时才补最新历史。
+    markConversationRead(conversation.roomId);
+    loadHistoryWhenBehind(friend, conversation);
   };
 
   const visibleMessages = useMemo(() => {
@@ -401,12 +432,10 @@ export default function MainPage() {
 
       {selected ? (
         <ChatPanel
-          key={selected.user.id}
           friend={selected}
           messages={visibleMessages}
           hasOlder={hasOlderByUser[selected.user.id] ?? false}
           onLoadOlder={() => void loadHistoryFor(selected, true)}
-          onAppend={append}
           onRecall={recallMessage}
           onError={notify}
           wsStatus={wsStatus}

@@ -1,6 +1,8 @@
-/** bigint 序列号转为用于排序的数值；消息量级下不会超出精度范围。 */
-export function seqNum(sequence: string): number {
-  return Number(BigInt(sequence));
+/** 比较后端以字符串返回的 bigint messageId，避免转 Number 丢失精度。 */
+export function compareMessageId(left: string, right: string): number {
+  const first = BigInt(left);
+  const second = BigInt(right);
+  return first < second ? -1 : first > second ? 1 : 0;
 }
 
 export function formatBytes(size: number): string {
